@@ -24,7 +24,24 @@ Features
 * Embedding dependency
 * Compressing output
 * Extensible plugin API
+* Anti-LLM reverse-engineering: decoy injection, analysis exhaustion, artifact entanglement
 * Many more are coming!
+
+Anti-LLM Reverse Engineering
+-----------------------------
+Inspired by [qybaihe/bla](https://github.com/qybaihe/bla)'s "poison-exhaust-entangle" approach to
+raising the cost of automated (including LLM-driven) reverse-engineering, ConfuserNext ships three
+protections built on the same idea, adapted to .NET/MSIL:
+
+* `decoy` - injects plausible-looking but inert fields, methods and call sites (e.g. fake license
+  or signature checks) that are reachable in the call graph but never actually execute, to mislead
+  analysis that pattern-matches on names and call structure.
+* `exhaust` - injects chains of provably-dead opaque-predicate branches that don't change runtime
+  behavior, but inflate the amount of control flow and decompiled output a static/symbolic analyzer
+  has to work through.
+* `entangle` - cross-links decoy artifacts with unrelated, genuinely executed code, so that
+  stripping or patching a decoy causes a deferred failure elsewhere in the application, decoupled
+  from the original tamper site.
 
 Usage
 -----
@@ -40,3 +57,5 @@ See LICENSE file for details.
 Credits
 -------
 **[0xd4d](https://github.com/yck1509)** for the original work!  
+**[qybaihe/bla](https://github.com/qybaihe/bla)** for the poison-exhaust-entangle concept behind the
+`decoy`, `exhaust` and `entangle` protections.
