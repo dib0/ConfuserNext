@@ -54,6 +54,79 @@ namespace ConfuserNext.Tests.Integration {
 		}
 
 		[Fact]
+		public void Decoy_NeverTargetsAnOpenGenericTypeDefinition() {
+			// Regression test for a real-world crash: decoy previously picked *any* eligible
+			// method's declaring type as a host for an injected static field + mutated .cctor,
+			// with no check for generic type definitions. Entangle then layered a ldtoken +
+			// reflection-based field check into that same cctor. Applied to an open generic type
+			// (e.g. VB's My.MyProject.ThreadSafeObjectProvider(Of T), used by WPF's My.Application
+			// bootstrap), this destabilized the CLR's shared ("__Canon") generic code path: the
+			// type's static constructor threw an OutOfMemoryException on first use in the
+			// protected app (WebClip2Go), well before any of the injected logic itself ran.
+			const string source = @"
+using System;
+
+namespace SampleApp {
+	public class GenericHolder<T> where T : class, new() {
+		public static T GetInstance() {
+			return new T();
+		}
+	}
+
+	public class Program {
+		public static int Add(int a, int b) {
+			return a + b;
+		}
+
+		static int Main(string[] args) {
+			var instance = GenericHolder<object>.GetInstance();
+			Console.WriteLine(instance != null);
+
+			int sum = 0;
+			for (int i = 0; i < 10; i++) {
+				if (i % 2 == 0)
+					sum += Add(sum, i);
+				else
+					sum -= i;
+			}
+			Console.WriteLine(sum);
+			Console.WriteLine(""GENERIC_OK"");
+			return 0;
+		}
+	}
+}
+";
+
+			var result = ObfuscationHarness.Protect(
+				new[] {
+					new ProtectionSpec("decoy", ("count", "1"), ("rounds", "2")),
+					new ProtectionSpec("entangle")
+				},
+				source: source);
+			try {
+				using (ModuleDefMD module = ModuleDefMD.Load(result.OutputModuleBytes)) {
+					TypeDef genericType = module.GetTypes().Single(t => t.Name == "GenericHolder`1");
+					Assert.True(genericType.HasGenericParameters);
+
+					Assert.DoesNotContain(genericType.Fields, f => FieldLooksLikeDecoy(f));
+					Assert.Null(genericType.FindStaticConstructor());
+
+					// The protections must still be doing real work on the non-generic eligible
+					// type - this isn't a vacuous "generics disabled everything" pass.
+					Assert.NotNull(FindDecoyField(module));
+				}
+
+				WriteRuntimeConfig(result.OutputModulePath);
+				(int exitCode, string stdout, string stderr) = RunDotnet(result.OutputModulePath);
+				Assert.True(exitCode == 0, $"protected app exited {exitCode}.\nstdout:\n{stdout}\nstderr:\n{stderr}");
+				Assert.Contains("GENERIC_OK", stdout);
+			}
+			finally {
+				ObfuscationHarness.Cleanup(result);
+			}
+		}
+
+		[Fact]
 		public void Entangle_DetectsTamperedDecoyField_AndFailsInAnUnrelatedMethodLater() {
 			// This is the actual security property "entangle" exists for: patching out a
 			// decoy (the way an attacker disabling a fake license check would) must not fail
@@ -101,9 +174,12 @@ namespace ConfuserNext.Tests.Integration {
 		}
 
 		static FieldDef FindDecoyField(ModuleDefMD module) {
-			return module.GetTypes().SelectMany(t => t.Fields).FirstOrDefault(f =>
-				f.IsStatic && (f.IsPrivate || f.IsAssembly) &&
-				f.FieldType is SZArraySig sz && sz.Next.ElementType == ElementType.U1);
+			return module.GetTypes().SelectMany(t => t.Fields).FirstOrDefault(FieldLooksLikeDecoy);
+		}
+
+		static bool FieldLooksLikeDecoy(FieldDef f) {
+			return f.IsStatic && (f.IsPrivate || f.IsAssembly) &&
+			       f.FieldType is SZArraySig sz && sz.Next.ElementType == ElementType.U1;
 		}
 
 		/// <summary>

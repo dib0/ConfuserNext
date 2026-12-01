@@ -123,7 +123,15 @@ namespace ConfuserNext.Protections.AntiRE {
 						continue;
 
 					TypeDef declType = host.DeclaringType;
-					if (declType == null || !doneTypes.Add(declType))
+					// Open generic type definitions (e.g. VB's My.MyProject.ThreadSafeObjectProvider(Of T))
+					// can't safely host a synthetic static field + mutated .cctor: the field is only
+					// reliably inspectable via reflection once a concrete instantiation exists, and
+					// adding/clearing BeforeFieldInit here destabilizes shared ("__Canon") generic code
+					// paths at type-load/JIT time - observed in the wild as an OutOfMemoryException
+					// thrown out of the type's static constructor on first use. Other protections in
+					// this codebase (e.g. ControlFlow/CFContext.cs, ReferenceProxy/MildMode.cs) apply the
+					// same HasGenericParameters guard for the same reason.
+					if (declType == null || declType.HasGenericParameters || !doneTypes.Add(declType))
 						continue;
 
 					for (int i = 0; i < Math.Max(1, perType); i++) {
