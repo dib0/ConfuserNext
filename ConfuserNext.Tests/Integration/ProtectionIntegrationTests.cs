@@ -28,6 +28,9 @@ namespace ConfuserNext.Tests.Integration {
 			yield return new object[] { "ref proxy" };
 			yield return new object[] { "rename" };
 			yield return new object[] { "resources" };
+			yield return new object[] { "decoy" };
+			yield return new object[] { "exhaust" };
+			yield return new object[] { "entangle" };
 		}
 
 		[Theory]

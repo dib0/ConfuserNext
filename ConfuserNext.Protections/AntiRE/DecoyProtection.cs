@@ -182,6 +182,12 @@ namespace ConfuserNext.Protections.AntiRE {
 
 			static void InitializeField(TypeDef declType, ModuleDef module, FieldDef field, byte[] data,
 				INameService name, IMarkerService marker, ConfuserComponent self) {
+				// Entangle's runtime check lives in this cctor and must run before the type is used
+				// at all, not just before its static fields are touched - the decoy field is only
+				// ever read from the (never-executed) decoy method, so with BeforeFieldInit left set
+				// the CLR would be free to defer - or never actually trigger - the cctor entirely.
+				declType.Attributes &= ~TypeAttributes.BeforeFieldInit;
+
 				MethodDef cctor = declType.FindStaticConstructor();
 				if (cctor == null) {
 					cctor = new MethodDefUser(".cctor", MethodSig.CreateStatic(module.CorLibTypes.Void),
