@@ -58,7 +58,7 @@ namespace ConfuserNext.Core {
 		/// <exception cref="System.ArgumentNullException">key is <c>null</c>.</exception>
 		public static void AddListEntry<TKey, TValue>(this IDictionary<TKey, List<TValue>> self, TKey key, TValue value) {
 			if (key == null)
-				throw new ArgumentNullException("key");
+				throw new ArgumentNullException(nameof(key));
             if (!self.TryGetValue(key, out List<TValue> list))
                 list = self[key] = new List<TValue>();
             list.Add(value);
@@ -99,8 +99,8 @@ namespace ConfuserNext.Core {
 		/// <param name="buffer">The input buffer.</param>
 		/// <returns>The SHA1 hash of the input buffer.</returns>
 		public static byte[] SHA1(byte[] buffer) {
-			var sha = new SHA1Managed();
-			return sha.ComputeHash(buffer);
+			using (var sha = System.Security.Cryptography.SHA1.Create())
+				return sha.ComputeHash(buffer);
 		}
 
 		/// <summary>
@@ -125,8 +125,8 @@ namespace ConfuserNext.Core {
 		/// <param name="buffer">The input buffer.</param>
 		/// <returns>The SHA256 hash of the input buffer.</returns>
 		public static byte[] SHA256(byte[] buffer) {
-			var sha = new SHA256Managed();
-			return sha.ComputeHash(buffer);
+			using (var sha = System.Security.Cryptography.SHA256.Create())
+				return sha.ComputeHash(buffer);
 		}
 
 		/// <summary>

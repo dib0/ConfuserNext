@@ -25,8 +25,9 @@ namespace ConfuserNext.Protections.AntiTamper {
 		uint v;
 		uint x;
 		uint z;
+        internal static readonly int[] keyIds = new[] { 0, 1, 2, 3, 4 };
 
-		public void HandleInject(AntiTamperProtection parent, ConfuserContext context, ProtectionParameters parameters) {
+        public void HandleInject(AntiTamperProtection parent, ConfuserContext context, ProtectionParameters parameters) {
 			random = context.Registry.GetService<IRandomService>().GetRandomGenerator(parent.FullId);
 			z = random.NextUInt32();
 			x = random.NextUInt32();
@@ -78,7 +79,7 @@ namespace ConfuserNext.Protections.AntiTamper {
 				initMethod.Body.Instructions.Add(instr);
 
 			MutationHelper.InjectKeys(initMethod,
-			                          new[] { 0, 1, 2, 3, 4 },
+			                          keyIds,
 			                          new[] { (int)(name1 * name2), (int)z, (int)x, (int)c, (int)v });
 
 			var name = context.Registry.GetService<INameService>();
@@ -156,7 +157,12 @@ namespace ConfuserNext.Protections.AntiTamper {
 				}
 			}
 			if (moved)
-				writer.Sections.Add(peSection);
+				// Must use AddSection (not Sections.Add) - when the module has a .reloc section it
+				// has to remain the last entry in writer.Sections, and AddSection inserts new
+				// sections before it. A plain Sections.Add() here left .reloc in a non-last
+				// position whenever a .reloc section existed, which made ModuleWriter.WriteFile()
+				// throw "Reloc section must be the last section, use AddSection() to add a section".
+				writer.AddSection(peSection);
 
 			// move encrypted methods
 			var encryptedChunk = new MethodBodyChunks(writer.TheOptions.ShareMethodBodies);

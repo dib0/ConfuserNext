@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using ConfuserNext.Core.Services;
@@ -62,7 +63,7 @@ namespace ConfuserNext.Core {
 		/// </exception>
 		public static Task Run(ConfuserParameters parameters, CancellationToken? token = null) {
 			if (parameters.Project == null)
-				throw new ArgumentNullException("parameters");
+				throw new ArgumentNullException(nameof(parameters));
 			if (token == null)
 				token = new CancellationTokenSource().Token;
 			return Task.Factory.StartNew(() => RunInternal(parameters, token.Value), token.Value);
@@ -95,6 +96,29 @@ namespace ConfuserNext.Core {
 				context.OutputDirectory = Path.Combine(parameters.Project.BaseDirectory, parameters.Project.OutputDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
 				foreach (string probePath in parameters.Project.ProbePaths)
 					asmResolver.PostSearchPaths.Insert(0, Path.Combine(context.BaseDirectory, probePath));
+
+				// Must happen before any module is loaded/marked below: Marker.MarkProject() does
+				// its own early dependency resolution (e.g. VTable construction walks base types up
+				// into corlib, and scanning for System.Reflection.ObfuscationAttribute usages touches
+				// System.Runtime), and AssemblyResolver caches a failed resolution - adding a search
+				// path later (once context.Modules is known, as GetModernFrameworkSearchPaths did
+				// exclusively before) is too late for anything that resolver already attempted and
+				// cached as "not found" during marking. Two kinds of path are needed this early:
+				// the host's own framework (ConfuserNext.Runtime helpers are always built against
+				// whatever framework hosts this process, regardless of the target's TFM - see
+				// AddHostFrameworkSearchPaths), and each target module's own declared framework
+				// (needed to resolve its own ordinary references, like System.Runtime itself, before
+				// GetModernFrameworkSearchPaths' later pass - which still runs, as a harmless no-op
+				// safety net for anything this lightweight pre-scan missed).
+#if !NETFRAMEWORK
+				bool addedSearchPaths = AddHostFrameworkSearchPaths(asmResolver);
+				foreach (string path in GetDeclaredFrameworkSearchPaths(parameters.Project, context.BaseDirectory)) {
+					asmResolver.PostSearchPaths.Add(path);
+					addedSearchPaths = true;
+				}
+				if (addedSearchPaths)
+					asmResolver.FindExactMatch = true;
+#endif
 
 				context.CheckCancellation();
 
@@ -313,30 +337,32 @@ namespace ConfuserNext.Core {
 					marker.Mark(cctor, null);
 			}
 
-			context.Logger.Debug("Watermarking...");
-			foreach (ModuleDefMD module in context.Modules) {
-				TypeRef attrRef = module.CorLibTypes.GetTypeRef("System", "Attribute");
-				var attrType = new TypeDefUser("", "ConfusedByAttribute", attrRef);
-				module.Types.Add(attrType);
-				marker.Mark(attrType, null);
+			if (context.Project.Watermark) {
+				context.Logger.Debug("Watermarking...");
+				foreach (ModuleDefMD module in context.Modules) {
+					TypeRef attrRef = module.CorLibTypes.GetTypeRef("System", "Attribute");
+					var attrType = new TypeDefUser("", "ConfusedByAttribute", attrRef);
+					module.Types.Add(attrType);
+					marker.Mark(attrType, null);
 
-				var ctor = new MethodDefUser(
-					".ctor",
-					MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String),
-					MethodImplAttributes.Managed,
-					MethodAttributes.HideBySig | MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
-				ctor.Body = new CilBody();
-				ctor.Body.MaxStack = 1;
-				ctor.Body.Instructions.Add(OpCodes.Ldarg_0.ToInstruction());
-				ctor.Body.Instructions.Add(OpCodes.Call.ToInstruction(new MemberRefUser(module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void), attrRef)));
-				ctor.Body.Instructions.Add(OpCodes.Ret.ToInstruction());
-				attrType.Methods.Add(ctor);
-				marker.Mark(ctor, null);
+					var ctor = new MethodDefUser(
+						".ctor",
+						MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String),
+						MethodImplAttributes.Managed,
+						MethodAttributes.HideBySig | MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
+					ctor.Body = new CilBody();
+					ctor.Body.MaxStack = 1;
+					ctor.Body.Instructions.Add(OpCodes.Ldarg_0.ToInstruction());
+					ctor.Body.Instructions.Add(OpCodes.Call.ToInstruction(new MemberRefUser(module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void), attrRef)));
+					ctor.Body.Instructions.Add(OpCodes.Ret.ToInstruction());
+					attrType.Methods.Add(ctor);
+					marker.Mark(ctor, null);
 
-				var attr = new CustomAttribute(ctor);
-				attr.ConstructorArguments.Add(new CAArgument(module.CorLibTypes.String, Version));
+					var attr = new CustomAttribute(ctor);
+					attr.ConstructorArguments.Add(new CAArgument(module.CorLibTypes.String, Version));
 
-				module.CustomAttributes.Add(attr);
+					module.CustomAttributes.Add(attr);
+				}
 			}
 		}
 
@@ -401,7 +427,7 @@ namespace ConfuserNext.Core {
 		static void WriteModule(ConfuserContext context) {
 			context.Logger.InfoFormat("Writing module '{0}'...", context.CurrentModule.Name);
 
-			MemoryStream pdb = null, output = new MemoryStream();
+			MemoryStream pdb = null, output = new();
 
 			if (context.CurrentModule.PdbState != null) {
 				pdb = new MemoryStream();
@@ -473,6 +499,13 @@ namespace ConfuserNext.Core {
 			}
 		}
 
+		/// <summary>
+		///     Registry-based .NET Framework version scan. Windows-only by nature (it reads the NDP
+		///     setup keys); the one caller guards with <see cref="OperatingSystem.IsWindows" />.
+		/// </summary>
+#if !NETFRAMEWORK
+		[SupportedOSPlatform("windows")]
+#endif
 		static IEnumerable<string> GetFrameworkVersions() {
 			// http://msdn.microsoft.com/en-us/library/hh925568.aspx
 
@@ -518,6 +551,62 @@ namespace ConfuserNext.Core {
 			}
 		}
 
+#if !NETFRAMEWORK
+		/// <summary>
+		///     Adds search paths for the shared framework(s) matching the <i>host</i> process's own
+		///     .NET (Core) major version - i.e. whatever framework is currently running
+		///     ConfuserNext.Core itself - directly to <paramref name="resolver" />, and returns
+		///     whether anything was added. Must be called before any module is loaded or marked (see
+		///     call site): unlike the target-module-TFM-based search added later by
+		///     <see cref="GetModernFrameworkSearchPaths" />, this one needs no module to inspect, so
+		///     there is no reason it can't run immediately.
+		/// </summary>
+		static bool AddHostFrameworkSearchPaths(AssemblyResolver resolver) {
+			System.Version hostVersion = typeof(object).Assembly.GetName().Version;
+			if (hostVersion == null)
+				return false;
+
+			bool added = false;
+			foreach (string path in FindFrameworkSearchPaths(new HashSet<int> { hostVersion.Major })) {
+				resolver.PostSearchPaths.Add(path);
+				added = true;
+			}
+			return added;
+		}
+
+		/// <summary>
+		///     Lightly pre-loads each non-external module referenced by <paramref name="project" />
+		///     - just far enough to read its TargetFrameworkAttribute, with no assembly-reference
+		///     resolution involved - and returns the shared-framework search paths matching whatever
+		///     .NET (Core) major version(s) they declare. Must be called before
+		///     <see cref="Marker.MarkProject" /> (see call site) specifically so that a module's own
+		///     ordinary references (e.g. System.Runtime) are resolvable during marking's own early
+		///     analysis, not just later during <see cref="Inspection" />.
+		/// </summary>
+		static IEnumerable<string> GetDeclaredFrameworkSearchPaths(Project.ConfuserProject project, string baseDirectory) {
+			var majorVersions = new HashSet<int>();
+			foreach (Project.ProjectModule projModule in project) {
+				if (projModule.IsExternal)
+					continue;
+				string path = Path.IsPathRooted(projModule.Path) ? projModule.Path : Path.Combine(baseDirectory, projModule.Path);
+				if (!File.Exists(path))
+					continue;
+				try {
+					using (var tmp = ModuleDefMD.Load(path)) {
+						int? major = GetNetCoreAppMajorVersion(tmp);
+						if (major != null)
+							majorVersions.Add(major.Value);
+					}
+				}
+				catch {
+					// Best-effort pre-scan only; a real load problem surfaces properly later when
+					// Marker.MarkProject loads this module for real.
+				}
+			}
+			return FindFrameworkSearchPaths(majorVersions);
+		}
+#endif
+
 		/// <summary>
 		///     Gets the directories of the modern .NET shared frameworks (Microsoft.NETCore.App,
 		///     Microsoft.WindowsDesktop.App, Microsoft.AspNetCore.App, ...) that match the .NET
@@ -543,6 +632,35 @@ namespace ConfuserNext.Core {
 				if (major != null)
 					majorVersions.Add(major.Value);
 			}
+
+			// Runtime helper types (ConfuserNext.Runtime.dll, see RuntimeService.GetRuntimeType)
+			// are always loaded from - and built against - whichever framework is currently
+			// hosting this process, regardless of which framework the protected module(s)
+			// target. Once such a helper is injected into a module, that module's own
+			// AssemblyRefs can need the *host's* corlib version to resolve, not just whatever its
+			// own TargetFrameworkAttribute declares. This matters most when a module that already
+			// has injected helpers is loaded fresh for a brand new ConfuserEngine run (e.g. the
+			// packer re-protecting its own stub), where nothing but that attribute is otherwise
+			// available to infer the extra requirement from.
+			System.Version hostVersion = typeof(object).Assembly.GetName().Version;
+			if (hostVersion != null)
+				majorVersions.Add(hostVersion.Major);
+
+			foreach (string path in FindFrameworkSearchPaths(majorVersions))
+				yield return path;
+#endif
+		}
+
+#if !NETFRAMEWORK
+		/// <summary>
+		///     Finds, for each shared framework installed alongside the host runtime
+		///     (Microsoft.NETCore.App, Microsoft.WindowsDesktop.App, Microsoft.AspNetCore.App, ...),
+		///     the highest installed version directory matching one of <paramref name="majorVersions" />
+		///     (mimicking the real runtime's roll-forward behavior - see
+		///     <see cref="GetModernFrameworkSearchPaths" />'s remarks on why only the best match per
+		///     major version is returned).
+		/// </summary>
+		static IEnumerable<string> FindFrameworkSearchPaths(HashSet<int> majorVersions) {
 			if (majorVersions.Count == 0)
 				yield break;
 
@@ -572,10 +690,8 @@ namespace ConfuserNext.Core {
 						yield return best.FullName;
 				}
 			}
-#endif
 		}
 
-#if !NETFRAMEWORK
 		/// <summary>
 		///     Gets the .NETCoreApp major version targeted by <paramref name="module" />'s
 		///     assembly (e.g. <c>8</c> for ".NETCoreApp,Version=v8.0"), or <c>null</c> if it does
@@ -625,27 +741,51 @@ namespace ConfuserNext.Core {
 			if (context.PackerInitiated)
 				return;
 
-			context.Logger.Error("---BEGIN DEBUG INFO---");
+			// This runs from the catch blocks in RunInternal, after the real failure has already
+			// been logged - it is purely best-effort supplementary diagnostics. It must never throw:
+			// an exception escaping here (e.g. GetFrameworkVersions()'s legacy registry scan finding
+			// the expected key missing or inaccessible, which does happen on some machines/under
+			// some process security contexts) would propagate out of RunInternal's own catch block
+			// entirely uncaught, replacing the real, already-logged error with an opaque crash.
+			try {
+				context.Logger.Error("---BEGIN DEBUG INFO---");
 
-			context.Logger.Error("Installed Framework Versions:");
-			foreach (string ver in GetFrameworkVersions()) {
-				context.Logger.ErrorFormat("    {0}", ver.Trim());
-			}
-			context.Logger.Error("");
-
-			if (context.Resolver != null) {
-				context.Logger.Error("Cached assemblies:");
-				foreach (AssemblyDef asm in context.Resolver.GetCachedAssemblies()) {
-					if (string.IsNullOrEmpty(asm.ManifestModule.Location))
-						context.Logger.ErrorFormat("    {0}", asm.FullName);
-					else
-						context.Logger.ErrorFormat("    {0} ({1})", asm.FullName, asm.ManifestModule.Location);
-					foreach (var reference in asm.Modules.OfType<ModuleDefMD>().SelectMany(m => m.GetAssemblyRefs()))
-						context.Logger.ErrorFormat("        {0}", reference.FullName);
+				context.Logger.Error("Installed Framework Versions:");
+#if NETFRAMEWORK
+				// .NET Framework itself only ever runs on Windows. Not a const: a literal `true`
+				// here would make the else branch below unreachable-code, i.e. just move the
+				// warning instead of eliminating it.
+				bool isWindows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+#else
+				bool isWindows = OperatingSystem.IsWindows();
+#endif
+				if (isWindows) {
+					foreach (string ver in GetFrameworkVersions()) {
+						context.Logger.ErrorFormat("    {0}", ver.Trim());
+					}
 				}
-			}
+				else {
+					context.Logger.Error("    (framework version scan is only implemented on Windows)");
+				}
+				context.Logger.Error("");
 
-			context.Logger.Error("---END DEBUG INFO---");
+				if (context.Resolver != null) {
+					context.Logger.Error("Cached assemblies:");
+					foreach (AssemblyDef asm in context.Resolver.GetCachedAssemblies()) {
+						if (string.IsNullOrEmpty(asm.ManifestModule.Location))
+							context.Logger.ErrorFormat("    {0}", asm.FullName);
+						else
+							context.Logger.ErrorFormat("    {0} ({1})", asm.FullName, asm.ManifestModule.Location);
+						foreach (var reference in asm.Modules.OfType<ModuleDefMD>().SelectMany(m => m.GetAssemblyRefs()))
+							context.Logger.ErrorFormat("        {0}", reference.FullName);
+					}
+				}
+
+				context.Logger.Error("---END DEBUG INFO---");
+			}
+			catch (Exception ex) {
+				context.Logger.WarnException("Failed to print supplementary debug info.", ex);
+			}
 		}
 	}
 }
