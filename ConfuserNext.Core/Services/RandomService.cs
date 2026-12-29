@@ -206,7 +206,11 @@ namespace ConfuserNext.Core.Services {
 		public RandomGenerator GetRandomGenerator(string id) {
 			if (string.IsNullOrEmpty(id))
 				throw new ArgumentNullException(nameof(id));
-			byte[] newSeed = seed;
+			// Clone: `seed` is the shared master seed for the whole run. Aliasing it here and
+			// XOR-ing in place would permanently corrupt it, making every subsequent generator
+			// depend on the order/set of prior GetRandomGenerator calls and breaking the
+			// seed-reproducible-output guarantee.
+			byte[] newSeed = (byte[])seed.Clone();
 			byte[] idHash = Utils.SHA256(Encoding.UTF8.GetBytes(id));
 			for (int i = 0; i < 32; i++)
 				newSeed[i] ^= idHash[i];
