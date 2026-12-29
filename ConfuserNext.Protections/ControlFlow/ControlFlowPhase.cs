@@ -44,6 +44,13 @@ namespace ConfuserNext.Protections.ControlFlow {
 			ret.DynCipher = context.Registry.GetService<IDynCipherService>();
 
 			if (ret.Predicate == PredicateType.x86) {
+				if (!Core.Helpers.RuntimeTargetInfo.IsGuaranteed32Bit(context.CurrentModule))
+					Core.Helpers.RuntimeTargetInfo.WarnOnce(context, context.CurrentModule, "cf-x86",
+						string.Format(
+							"Control flow predicate 'x86' emits 32-bit native code. Module '{0}' is not a " +
+							"32-bit-required image, so it runs as a 64-bit process on a 64-bit OS where that " +
+							"native code faults. Mark the target as x86 (32-bit required) or use predicate 'normal'/'expression'.",
+							context.CurrentModule.Name));
 				if ((context.CurrentModule.Cor20HeaderFlags & ComImageFlags.ILOnly) != 0)
 					context.CurrentModuleWriterOptions.Cor20HeaderOptions.Flags &= ~ComImageFlags.ILOnly;
 			}

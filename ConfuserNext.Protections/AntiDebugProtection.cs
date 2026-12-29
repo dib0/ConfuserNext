@@ -73,6 +73,13 @@ namespace ConfuserNext.Protections {
 							rtType = rt.GetRuntimeType("ConfuserNext.Runtime.AntiDebugWin32");
 							break;
 						case AntiMode.Antinet:
+							if (RuntimeTargetInfo.GetTargetRuntime(module) == TargetRuntime.NetCore)
+								context.Logger.WarnFormat(
+									"Anti-debug mode 'antinet' only works on .NET Framework (CLR 2.0-4.x). " +
+									"Module '{0}' targets {1}; the antinet debugger/profiler patches use hardcoded " +
+									"clr.dll offsets that do not match CoreCLR and will do nothing (or risk a crash). " +
+									"Use mode 'safe' or 'win32' for this target.",
+									module.Name, RuntimeTargetInfo.GetTargetFramework(module));
 							rtType = rt.GetRuntimeType("ConfuserNext.Runtime.AntiDebugAntinet");
 
 							attr = rt.GetRuntimeType(attrName);

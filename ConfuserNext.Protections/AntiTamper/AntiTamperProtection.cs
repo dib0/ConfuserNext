@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using ConfuserNext.Core;
+using ConfuserNext.Core.Helpers;
 using ConfuserNext.Protections.AntiTamper;
 using dnlib.DotNet;
 
@@ -72,6 +73,12 @@ namespace ConfuserNext.Protections {
 						modeHandler = new NormalMode();
 						break;
 					case Mode.JIT:
+						if (RuntimeTargetInfo.GetTargetRuntime(context.CurrentModule) == TargetRuntime.NetCore)
+							context.Logger.WarnFormat(
+								"Anti-tamper mode 'JIT' only works on .NET Framework 4.x. Module '{0}' targets {1}; " +
+								"the JIT hook uses a hardcoded clrjit.dll layout that does not match the CoreCLR tiered JIT " +
+								"and will not protect method bodies (and may destabilise startup). Use mode 'normal' for this target.",
+								context.CurrentModule.Name, RuntimeTargetInfo.GetTargetFramework(context.CurrentModule));
 						modeHandler = new JITMode();
 						break;
 					default:

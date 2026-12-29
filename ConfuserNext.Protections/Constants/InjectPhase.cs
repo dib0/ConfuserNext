@@ -53,6 +53,12 @@ namespace ConfuserNext.Protections.Constants {
 						moduleCtx.ModeHandler = new DynamicMode();
 						break;
 					case Mode.x86:
+						if (!RuntimeTargetInfo.IsGuaranteed32Bit(context.CurrentModule))
+							context.Logger.WarnFormat(
+								"Constants mode 'x86' emits 32-bit native decoder stubs. Module '{0}' is not a " +
+								"32-bit-required image, so it runs as a 64-bit process on a 64-bit OS where that " +
+								"native code faults. Mark the target as x86 (32-bit required) or use mode 'normal'/'dynamic'.",
+								context.CurrentModule.Name);
 						moduleCtx.ModeHandler = new x86Mode();
 						if ((context.CurrentModule.Cor20HeaderFlags & ComImageFlags.ILOnly) != 0)
 							context.CurrentModuleWriterOptions.Cor20HeaderOptions.Flags &= ~ComImageFlags.ILOnly;

@@ -69,6 +69,13 @@ namespace ConfuserNext.Protections.ReferenceProxy {
 					ret.EncodingHandler = store.expression ?? (store.expression = new ExpressionEncoding());
 					break;
 				case EncodingType.x86:
+					if (!Core.Helpers.RuntimeTargetInfo.IsGuaranteed32Bit(context.CurrentModule))
+						Core.Helpers.RuntimeTargetInfo.WarnOnce(context, context.CurrentModule, "rp-x86",
+							string.Format(
+								"Reference proxy encoding 'x86' emits 32-bit native code. Module '{0}' is not a " +
+								"32-bit-required image, so it runs as a 64-bit process on a 64-bit OS where that " +
+								"native code faults. Mark the target as x86 (32-bit required) or use encoding 'normal'/'expression'.",
+								context.CurrentModule.Name));
 					ret.EncodingHandler = store.x86 ?? (store.x86 = new x86Encoding());
 
 					if ((context.CurrentModule.Cor20HeaderFlags & ComImageFlags.ILOnly) != 0)
