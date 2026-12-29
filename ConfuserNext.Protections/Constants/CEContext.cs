@@ -27,6 +27,14 @@ namespace ConfuserNext.Protections.Constants {
 		public Mode Mode;
 		public IEncodeMode ModeHandler;
 
+		// Node-lock: when enabled, the encryption key seed is XOR-mixed with a machine fingerprint
+		// so the constants only decrypt on a matching machine. NodeLockFingerprint is the expected
+		// (build-side) value; MachineBindingMethod is the injected runtime method that recovers the
+		// live value at run time.
+		public bool NodeLock;
+		public uint NodeLockFingerprint;
+		public MethodDef MachineBindingMethod;
+
 		public IDynCipherService DynCipher;
 		public IMarkerService Marker;
 		public INameService Name;

@@ -114,9 +114,13 @@ namespace ConfuserNext.Protections.Constants {
 			moduleCtx.DataField.InitialValue = encryptedBuffer;
 			moduleCtx.DataField.HasFieldRVA = true;
 			moduleCtx.DataType.ClassLayout = new ClassLayoutUser(0, (uint)encryptedBuffer.Length);
+			// Node-lock: mix the expected machine fingerprint into the injected seed. The runtime
+			// XORs the live fingerprint back out, so the key only reconstructs on a matching machine.
+			// NodeLockFingerprint is 0 when node-lock is off, leaving the seed unchanged.
+			uint injectedSeed = keySeed ^ moduleCtx.NodeLockFingerprint;
 			MutationHelper.InjectKeys(moduleCtx.InitMethod,
 			                          new[] { 0, 1 },
-			                          new[] { encryptedBuffer.Length / 4, (int)keySeed });
+			                          new[] { encryptedBuffer.Length / 4, (int)injectedSeed });
 			MutationHelper.ReplacePlaceholder(moduleCtx.InitMethod, arg => {
 				var repl = new List<Instruction>();
 				repl.AddRange(arg);

@@ -10,7 +10,7 @@ namespace ConfuserNext.Runtime {
 			uint[] q = Mutation.Placeholder(new uint[Mutation.KeyI0]);
 
 			var k = new uint[0x10];
-			var n = (uint)Mutation.KeyI1;
+			var n = (uint)Mutation.KeyI1 ^ Mutation.NodeLock();
 			for (int i = 0; i < 0x10; i++) {
 				n ^= n >> 12;
 				n ^= n << 25;

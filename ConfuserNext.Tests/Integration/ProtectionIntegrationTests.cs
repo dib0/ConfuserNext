@@ -268,6 +268,69 @@ namespace ConfuserNext.Tests.Integration {
 		}
 
 		[Fact]
+		public void Constants_NodeLock_Machine_DecryptsOnSameMachine() {
+			// nodeLock="machine" binds the constant-decryption key to this (build) machine's
+			// fingerprint. The integration test runs the protected app on the same machine, so the
+			// live fingerprint matches and the constants must decrypt correctly - proving the
+			// build-side (Core.MachineFingerprint) and runtime-side (Runtime.MachineBinding) algorithms
+			// agree and the injected XOR round-trips.
+			var result = ObfuscationHarness.Protect(
+				new[] { new ProtectionSpec("constants", ("nodeLock", "machine")) },
+				source: SampleAssemblyFactory.DefaultProgramSource.Replace(
+					"Console.WriteLine(sum);", "Console.WriteLine(sum); Console.WriteLine(\"NODELOCK_CONST_OK\");"));
+			try {
+				int exit = RunProtected(result, out string stdout, out string stderr);
+				Assert.True(exit == 0, $"node-locked app failed on its own machine. exit={exit}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+				Assert.Contains("NODELOCK_CONST_OK", stdout);
+			}
+			finally {
+				ObfuscationHarness.Cleanup(result);
+			}
+		}
+
+		[Fact]
+		public void Constants_NodeLock_WrongFingerprint_FailsToDecrypt() {
+			// A fixed bogus fingerprint will (almost certainly) not match this machine, so the key is
+			// reconstructed wrong and the constants decrypt to garbage - the cctor's LZMA pass throws
+			// and the process must not run normally. This is the security property node-lock exists
+			// for: trace the module in a different sandbox/VM and it refuses to reveal anything.
+			var result = ObfuscationHarness.Protect(
+				new[] { new ProtectionSpec("constants", ("nodeLock", "DEADBEEF")) },
+				source: SampleAssemblyFactory.DefaultProgramSource.Replace(
+					"Console.WriteLine(sum);", "Console.WriteLine(sum); Console.WriteLine(\"NODELOCK_CONST_OK\");"));
+			try {
+				int exit = RunProtected(result, out string stdout, out string stderr);
+				Assert.True(exit != 0, $"node-locked app unexpectedly ran with a mismatched fingerprint.\nstdout:\n{stdout}\nstderr:\n{stderr}");
+				Assert.DoesNotContain("NODELOCK_CONST_OK", stdout);
+			}
+			finally {
+				ObfuscationHarness.Cleanup(result);
+			}
+		}
+
+		static int RunProtected(ObfuscationResult result, out string stdout, out string stderr) {
+			string runtimeConfigPath = System.IO.Path.ChangeExtension(result.OutputModulePath, "runtimeconfig.json");
+			int hostMajor = Environment.Version.Major;
+			System.IO.File.WriteAllText(runtimeConfigPath, $@"{{
+  ""runtimeOptions"": {{
+    ""tfm"": ""net{hostMajor}.0"",
+    ""framework"": {{ ""name"": ""Microsoft.NETCore.App"", ""version"": ""{hostMajor}.0.0"" }},
+    ""rollForward"": ""LatestMinor""
+  }}
+}}");
+			var psi = new System.Diagnostics.ProcessStartInfo("dotnet", $"\"{result.OutputModulePath}\"") {
+				RedirectStandardOutput = true,
+				RedirectStandardError = true,
+				UseShellExecute = false
+			};
+			using var process = System.Diagnostics.Process.Start(psi);
+			stdout = process.StandardOutput.ReadToEnd();
+			stderr = process.StandardError.ReadToEnd();
+			Assert.True(process.WaitForExit(30000), "protected app did not exit within 30s");
+			return process.ExitCode;
+		}
+
+		[Fact]
 		public void CompressorPacker_OnCoreClrTarget_AutoForcesCompatModeAndRuns() {
 			// Without an explicit "compat" setting, ExtractPhase must detect that the target runs on
 			// CoreCLR (via DnlibUtils.TargetsCoreCLR) and force compat mode itself, since the

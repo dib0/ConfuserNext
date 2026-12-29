@@ -67,6 +67,30 @@ namespace ConfuserNext.Protections.Constants {
 						throw new UnreachableException();
 				}
 
+				// Node-lock: bind the constant decryption key to a machine fingerprint.
+				//   off / empty      -> disabled (output unchanged)
+				//   "machine"        -> bind to the build machine
+				//   <hex fingerprint>-> bind to a pre-provisioned target fingerprint
+				string nodeLock = parameters.GetParameter(context, context.CurrentModule, "nodeLock", "");
+				if (!string.IsNullOrEmpty(nodeLock)) {
+					if (string.Equals(nodeLock, "machine", StringComparison.OrdinalIgnoreCase)) {
+						moduleCtx.NodeLock = true;
+						moduleCtx.NodeLockFingerprint = MachineFingerprint.OfCurrentMachine();
+					}
+					else {
+						uint? provisioned = MachineFingerprint.Parse(nodeLock);
+						if (provisioned.HasValue) {
+							moduleCtx.NodeLock = true;
+							moduleCtx.NodeLockFingerprint = provisioned.Value;
+						}
+						else {
+							context.Logger.WarnFormat(
+								"Constants nodeLock value '{0}' is neither 'machine' nor a hex fingerprint; " +
+								"node-locking disabled for module '{1}'.", nodeLock, context.CurrentModule.Name);
+						}
+					}
+				}
+
 				// Inject helpers
 				MethodDef decomp = compression.GetRuntimeDecompressor(context.CurrentModule, member => {
 					name.MarkHelper(member, marker, (Protection)Parent);
@@ -99,6 +123,18 @@ namespace ConfuserNext.Protections.Constants {
 				moduleCtx.Name.MarkHelper(member, moduleCtx.Marker, (Protection)Parent);
 			}
 			ProtectionParameters.GetParameters(context, moduleCtx.InitMethod).Remove(Parent);
+
+			if (moduleCtx.NodeLock) {
+				IEnumerable<IDnlibDef> mbMembers = InjectHelper.Inject(
+					rt.GetRuntimeType("ConfuserNext.Runtime.MachineBinding"), context.CurrentModule.GlobalType, context.CurrentModule);
+				foreach (IDnlibDef member in mbMembers) {
+					if (member.Name == "Fingerprint")
+						moduleCtx.MachineBindingMethod = (MethodDef)member;
+					moduleCtx.Name.MarkHelper(member, moduleCtx.Marker, (Protection)Parent);
+					if (member is MethodDef)
+						ProtectionParameters.GetParameters(context, member).Remove(Parent);
+				}
+			}
 
 			var dataType = new TypeDefUser("", moduleCtx.Name.RandomName(), context.CurrentModule.CorLibTypes.GetTypeRef("System", "ValueType"));
 			dataType.Layout = TypeAttributes.ExplicitLayout;
@@ -170,6 +206,22 @@ namespace ConfuserNext.Protections.Constants {
 						instrs.RemoveAt(i - 1);
 						instrs.RemoveAt(i - 2);
 						instrs.InsertRange(i - 2, moduleCtx.ModeHandler.EmitDecrypt(moduleCtx.InitMethod, moduleCtx, (Local)ldBlock.Operand, (Local)ldKey.Operand));
+					}
+					else if (method.DeclaringType.Name == "Mutation" &&
+					         method.Name == "NodeLock") {
+						// `n = (uint)KeyI1 ^ Mutation.NodeLock()` compiles to `... call NodeLock; xor`.
+						if (moduleCtx.NodeLock) {
+							// Retarget the call at the injected live-machine fingerprint; keep the xor.
+							instr.Operand = moduleCtx.MachineBindingMethod;
+						}
+						else {
+							// Strip the call and the following xor so the seed load is left untouched
+							// (byte-identical to a build without node-lock).
+							Debug.Assert(instrs[i + 1].OpCode == OpCodes.Xor);
+							instrs.RemoveAt(i + 1);
+							instrs.RemoveAt(i);
+							i--;
+						}
 					}
 					else if (method.DeclaringType.Name == "Lzma" &&
 					         method.Name == "Decompress") {

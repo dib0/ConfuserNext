@@ -31,4 +31,11 @@ internal class Mutation {
 	}
 
 	public static void Crypt(uint[] data, uint[] key) { }
+
+	// Marker call for the constants node-lock seed hook. At protect time the Constants protection
+	// either removes this call (node-lock off; output unchanged) or retargets it at the injected
+	// MachineBinding.Fingerprint() (node-lock on). The body here is never used.
+	public static uint NodeLock() {
+		return 0;
+	}
 }
