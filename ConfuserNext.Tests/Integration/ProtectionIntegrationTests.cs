@@ -18,6 +18,7 @@ namespace ConfuserNext.Tests.Integration {
 	/// </summary>
 	public class ProtectionIntegrationTests {
 		public static IEnumerable<object[]> AllProtectionIds() {
+			yield return new object[] { "anti analysis" };
 			yield return new object[] { "anti debug" };
 			yield return new object[] { "anti dump" };
 			yield return new object[] { "anti ildasm" };
@@ -202,6 +203,64 @@ namespace ConfuserNext.Tests.Integration {
 				Assert.Contains("Hello, World!", stdout);
 				Assert.Contains("-31", stdout); // the loop's real, unchanged computed result
 				Assert.Contains("DECOY_EH_OK", stdout);
+			}
+			finally {
+				ObfuscationHarness.Cleanup(result);
+			}
+		}
+
+		[Fact]
+		public void AntiAnalysis_TimingAndProfilerOnly_DoesNotFalsePositiveAtRuntime() {
+			// With vm=false (the default), only the always-on timing + profiler checks run. The
+			// anti-analysis runtime is injected into the module cctor and spawns a watcher thread;
+			// on a normal (non-emulated, no-profiler) host it must let the app run to completion.
+			// Only actually executing the protected assembly can prove the timing threshold does not
+			// FailFast a clean process, and it exercises the injected Mutation.KeyI0 == 0 path plus
+			// real resolution of Stopwatch/Environment on CoreCLR.
+			//
+			// vm=true is intentionally NOT run-asserted here: the CI/dev host may itself be a VM
+			// (e.g. a Hyper-V / WSL2 virtual NIC with a 00:15:5D OUI), in which case the artifact
+			// scan correctly terminates the process. That host-dependence is exactly why 'vm' is
+			// opt-in; AntiAnalysis_VmMode_ProducesLoadableModule covers that path's output instead.
+			var result = ObfuscationHarness.Protect(
+				new[] { new ProtectionSpec("anti analysis", ("vm", "false")) },
+				source: SampleAssemblyFactory.DefaultProgramSource.Replace(
+					"Console.WriteLine(sum);", "Console.WriteLine(sum); Console.WriteLine(\"ANTI_ANALYSIS_OK\");"));
+			try {
+				string runtimeConfigPath = System.IO.Path.ChangeExtension(result.OutputModulePath, "runtimeconfig.json");
+				int hostMajor = Environment.Version.Major;
+				System.IO.File.WriteAllText(runtimeConfigPath, $@"{{
+  ""runtimeOptions"": {{
+    ""tfm"": ""net{hostMajor}.0"",
+    ""framework"": {{ ""name"": ""Microsoft.NETCore.App"", ""version"": ""{hostMajor}.0.0"" }},
+    ""rollForward"": ""LatestMinor""
+  }}
+}}");
+				var psi = new System.Diagnostics.ProcessStartInfo("dotnet", $"\"{result.OutputModulePath}\"") {
+					RedirectStandardOutput = true,
+					RedirectStandardError = true,
+					UseShellExecute = false
+				};
+				using var process = System.Diagnostics.Process.Start(psi);
+				string stdout = process.StandardOutput.ReadToEnd();
+				string stderr = process.StandardError.ReadToEnd();
+				Assert.True(process.WaitForExit(30000), "protected app did not exit within 30s");
+				Assert.True(process.ExitCode == 0, $"protected app exited {process.ExitCode} (false positive?).\nstdout:\n{stdout}\nstderr:\n{stderr}");
+				Assert.Contains("ANTI_ANALYSIS_OK", stdout);
+			}
+			finally {
+				ObfuscationHarness.Cleanup(result);
+			}
+		}
+
+		[Fact]
+		public void AntiAnalysis_VmMode_ProducesLoadableModule() {
+			// vm=true injects the VM/sandbox artifact scan (Mutation.KeyI0 == 1). Its runtime verdict
+			// is host-dependent, so only assert the pipeline produces a valid, loadable module.
+			var result = ObfuscationHarness.Protect(new[] { new ProtectionSpec("anti analysis", ("vm", "true")) });
+			try {
+				Assert.True(result.OutputModuleBytes.Length > 0);
+				AssertLoadable(result.OutputModuleBytes);
 			}
 			finally {
 				ObfuscationHarness.Cleanup(result);

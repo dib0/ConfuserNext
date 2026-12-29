@@ -15,6 +15,7 @@ Features
 * Supports .NET Framework 4.8, .NET 8.0 and .NET 10.0
 * Symbol renaming (Support WPF/BAML)
 * Protection against debuggers/profilers
+* Protection against dynamic analysis (attached profilers and instruction-level emulators/tracers, with optional VM/sandbox detection)
 * Protection against memory dumping
 * Protection against tampering (method encryption)
 * Control flow obfuscation
